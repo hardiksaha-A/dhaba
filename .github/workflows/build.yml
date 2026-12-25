@@ -1,0 +1,78 @@
+name: Build Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Unzip the game
+        run: unzip -q restaurant-game-updated.zip
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: restaurant-game/package-lock.json
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - run: npm ci
+        working-directory: restaurant-game
+
+      - name: Build the game and copy it into the Android project
+        run: npm run sync
+        working-directory: restaurant-game
+
+      # Keeps the same test signature between builds, so a new APK installs over the old one.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Build test APK
+        working-directory: restaurant-game/android
+        run: bash gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: restaurant-game-test-apk
+          path: restaurant-game/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      # Runs only after you add the four signing secrets (see README).
+      - name: Build signed Play Store bundle
+        if: env.KEYSTORE_BASE64 != ''
+        working-directory: restaurant-game/android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          bash gradlew bundleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/upload.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+
+      - uses: actions/upload-artifact@v7
+        if: env.KEYSTORE_BASE64 != ''
+        with:
+          name: restaurant-game-play-bundle
+          path: restaurant-game/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
